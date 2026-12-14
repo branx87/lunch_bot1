@@ -92,9 +92,23 @@ async def handle_inspector_order_callback(query, now, user, context):
         Order.is_cancelled == False
     ).first()
 
-    if existing_order:
-        await query.answer(f"ℹ️ У вас уже есть заказ на эту дату", show_alert=True)
+    if existing_order and existing_order.is_for_inspector:
+        await query.answer("ℹ️ Заказ для инспектора уже оформлен", show_alert=True)
         return
+
+    # Личный заказ заменяем на заказ для инспектора — не заставляем
+    # сначала отменять вручную.
+    replaced = False
+    bitrix_id_to_cancel = None
+    cancelled_order_id = None
+    if existing_order:
+        db.session.refresh(existing_order)
+        bitrix_id_to_cancel = existing_order.bitrix_order_id
+        cancelled_order_id = existing_order.id
+        existing_order.is_cancelled = True
+        existing_order.order_time = now.strftime("%H:%M:%S")
+        replaced = True
+        logger.info(f"USER {user_id}: личный заказ на {target_date} отменён (переключение на инспектора)")
 
     # Создаём заказ для инспектора
     new_order = Order(
@@ -112,11 +126,21 @@ async def handle_inspector_order_callback(query, now, user, context):
     db.session.add(new_order)
     db.session.commit()
 
+    if replaced and bitrix_id_to_cancel:
+        try:
+            from bitrix.ops import cancel_in_bitrix
+            await cancel_in_bitrix(bitrix_id_to_cancel, cancelled_order_id)
+        except Exception as e:
+            logger.error(f"USER {user_id}: ошибка отмены в Bitrix при переключении: {e}")
+
     logger.info(f"USER {user_id}: создан заказ для инспектора на {target_date}")
 
     # Обновляем интерфейс
     await refresh_day_view(query, day_offset, user_db_id, now, is_order=True)
-    await query.answer("✅ Заказ для инспектора оформлен (расходы компании)")
+    if replaced:
+        await query.answer("✅ Заказ для инспектора оформлен (ваш личный заказ заменён)")
+    else:
+        await query.answer("✅ Заказ для инспектора оформлен (расходы компании)")
 
 
 async def handle_order_callback(query, now, user, context):
@@ -749,6 +773,16 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await handle_deletion(update, context)
         elif query.data == "noop":
             await query.answer()
+        elif query.data == "notif_off":
+            user_record = db.session.query(User).filter(User.telegram_id == user.id).first()
+            if user_record:
+                user_record.notifications_enabled = False
+                db.session.commit()
+            await query.answer("🔕 Напоминания отключены")
+            try:
+                await query.edit_message_reply_markup(reply_markup=None)
+            except Exception:
+                pass
         elif query.data == "refresh":
             pass
         else:

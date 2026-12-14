@@ -43,13 +43,16 @@ def format_menu_text(menu, day_name, target_date):
 
 def get_week_menus(config):
     """
-    Get menu data for 7 days starting from today.
+    Get menu data for 8 days starting from today.
     Returns list of dicts:
         {day_offset, target_date, day_name, menu, is_holiday, is_weekend, holiday_name}
+
+    8 дней (а не 7): при запросе в пятницу в меню попадает и следующая
+    пятница — иначе «неделя» обрывалась в четверг.
     """
     now = datetime.now(TIME_CONFIG.TIMEZONE)
     return [_day_info(offset, (now + timedelta(days=offset)).date(), config)
-            for offset in range(7)]
+            for offset in range(8)]
 
 
 def get_day_info(day_offset, config):

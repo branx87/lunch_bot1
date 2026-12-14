@@ -275,14 +275,32 @@ class CronManager:
                     telegram_id, max_id, vk_id, bitrix_id, has_any_order = (
                         user[0], user[1], user[2], user[3], user[4]
                     )
+                    # Смещение до целевого дня напоминания (завтра / понедельник)
+                    day_offset = (target - now.date()).days
+                    can_inspector = bool(
+                        bitrix_id and bitrix_id in CONFIG.inspector_allowed_bitrix_ids
+                    )
 
-                    # Send via Telegram
+                    # Send via Telegram (с инлайн-кнопками)
                     if telegram_id:
                         try:
+                            from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+                            tg_kb_rows = [
+                                [InlineKeyboardButton("✅ Заказать", callback_data=f"order_{day_offset}")],
+                            ]
+                            if can_inspector:
+                                tg_kb_rows.append([
+                                    InlineKeyboardButton("🕵️ Заказать инспектору",
+                                                         callback_data=f"inspector_{day_offset}")
+                                ])
+                            tg_kb_rows.append([
+                                InlineKeyboardButton("🔕 Отключить напоминания", callback_data="notif_off")
+                            ])
                             await self.application.bot.send_message(
                                 chat_id=telegram_id,
                                 text=reminder_text,
-                                parse_mode="HTML"
+                                parse_mode="HTML",
+                                reply_markup=InlineKeyboardMarkup(tg_kb_rows),
                             )
                             logger.debug(f"Telegram-напоминание отправлено: {telegram_id}")
                         except Exception as e:
@@ -326,6 +344,15 @@ class CronManager:
                                 "TEXT_COLOR": "#fff",
                             }],
                         ]
+                        # Кнопка заказа инспектору — только тем, у кого есть право
+                        if can_inspector:
+                            kb.append([{
+                                "TEXT": "🕵️ Заказать инспектору",
+                                "ACTION": "SEND",
+                                "ACTION_VALUE": "заказать инспектору",
+                                "BG_COLOR": "#7a5c3e",
+                                "TEXT_COLOR": "#fff",
+                            }])
                         ok = await self._b24_client.send_message(
                             str(bitrix_id),
                             reminder_plain,

@@ -67,10 +67,14 @@ async def refresh_day_view(query, day_offset, user_db_id, now, is_order=False):
             if is_for_inspector:
                 order_type = "🕵️ Заказ для инспектора"
             response_text += f"\n\n✅ {order_type}: {qty} порции"
-            
+
             if can_modify_order(target_date):
                 keyboard.append([InlineKeyboardButton("✏️ Изменить", callback_data=f"change_{day_offset}")])
                 keyboard.append([InlineKeyboardButton("❌ Отменить", callback_data=f"cancel_{day_offset}")])
+                # Кнопка инспектора видна и при своём заказе — можно сразу
+                # переключиться, не отменяя заказ вручную.
+                if not is_for_inspector and _can_order_for_inspector_by_bitrix_id(user_db_id):
+                    keyboard.append([InlineKeyboardButton("🕵️ Заказать инспектору", callback_data=f"inspector_{day_offset}")])
             else:
                 response_text += "\n⏳ Изменение невозможно (время истекло)"
         elif can_modify_order(target_date):

@@ -22,6 +22,16 @@ from bitrix.ops import cancel_in_bitrix, cleanup_cancelled
 
 logger = logging.getLogger(__name__)
 
+
+def _user_can_order_inspector(user_record) -> bool:
+    """Может ли сотрудник заказывать обед для инспектора (по bitrix_id)."""
+    return bool(
+        user_record
+        and user_record.bitrix_id
+        and user_record.bitrix_id in CONFIG.inspector_allowed_bitrix_ids
+    )
+
+
 async def show_today_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Отображает меню на текущий день с учетом праздников"""
     user_id = update.effective_user.id
@@ -54,21 +64,25 @@ async def show_today_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     # Проверяем есть ли активный заказ через SQLAlchemy
     user_record = db.session.query(User).filter(User.telegram_id == user_id).first()
+    order = None
     if user_record:
         order = db.session.query(Order).filter(
             Order.user_id == user_record.id,
             Order.target_date == today,
             Order.is_cancelled == False
         ).first()
-        
+
         has_active_order = order is not None
         order_quantity = order.quantity if order else 0
+        order_is_inspector = bool(order and order.is_for_inspector)
     else:
         has_active_order = False
         order_quantity = 0
+        order_is_inspector = False
 
     can_modify = can_modify_order(today)  # ← ИСПРАВИТЬ
-    
+    can_inspector = _user_can_order_inspector(user_record)
+
     keyboard = []
     if not CONFIG.are_orders_accepted_now():
         # Заказы отключены администратором
@@ -82,10 +96,15 @@ async def show_today_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
             keyboard.append([InlineKeyboardButton("⏸ Заказы приостановлены", callback_data="noop")])
     elif has_active_order:
         # Есть активный заказ
-        message += f"\n\n✅ Заказ: {order_quantity} порции"
+        if order_is_inspector:
+            message += f"\n\n🕵️ Заказ для инспектора: {order_quantity} порции"
+        else:
+            message += f"\n\n✅ Заказ: {order_quantity} порции"
         if can_modify:
             keyboard.append([InlineKeyboardButton("✏️ Изменить количество", callback_data="change_0")])
             keyboard.append([InlineKeyboardButton("❌ Отменить заказ", callback_data="cancel_0")])
+            if can_inspector and not order_is_inspector:
+                keyboard.append([InlineKeyboardButton("🕵️ Заказать инспектору", callback_data="inspector_0")])
         else:
             keyboard.append([InlineKeyboardButton("ℹ️ Заказ оформлен (изменение невозможно)", callback_data="noop")])
     else:
@@ -93,6 +112,8 @@ async def show_today_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
         message += "\n\n🛒 Заказ: не оформлен"
         if can_modify:
             keyboard.append([InlineKeyboardButton("✅ Заказать", callback_data="order_0")])
+            if can_inspector:
+                keyboard.append([InlineKeyboardButton("🕵️ Заказать инспектору", callback_data="inspector_0")])
         else:
             keyboard.append([InlineKeyboardButton("⏳ Время для заказов истекло", callback_data="noop")])
     
@@ -102,7 +123,7 @@ async def show_today_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def show_week_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """
-    Отображает меню на всю неделю (7 дней) с учетом выходных и праздников.
+    Отображает меню на 8 дней (сегодня + неделя вперёд) с учетом выходных и праздников.
     Для каждого дня показывает:
     - Состав меню
     - Статус заказа пользователя (если есть)
@@ -113,19 +134,20 @@ async def show_week_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
         user = update.effective_user
         now = datetime.now(TIME_CONFIG.TIMEZONE)  # ← ИСПРАВИТЬ
         today = now.date()
-        
+
         sent_days = 0
-        
+
         # Инициализируем message ДО использования
         message = ""
-        
+
         # Получаем пользователя один раз
         user_record = db.session.query(User).filter(User.telegram_id == user.id).first()
         if not user_record:
             await update.message.reply_text("❌ Пользователь не найден")
             return await show_main_menu(update, user.id)
-        
-        for day_offset in range(7):
+
+        can_inspector = _user_can_order_inspector(user_record)
+        for day_offset in range(8):
             day_date = today + timedelta(days=day_offset)
             day_name = DAYS_RU[day_date.weekday()]
             date_str = day_date.strftime("%d.%m")
@@ -172,11 +194,18 @@ async def show_week_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
             else:
                 # Логика для включенных заказов
                 if order:
-                    menu_text += f"\n\n✅ Заказ: {order.quantity} порции"
+                    if order.is_for_inspector:
+                        menu_text += f"\n\n🕵️ Заказ для инспектора: {order.quantity} порции"
+                    else:
+                        menu_text += f"\n\n✅ Заказ: {order.quantity} порции"
                     if can_modify_order(day_date):
                         keyboard.append([InlineKeyboardButton("✏️ Изменить", callback_data=f"change_{day_offset}")])
+                        if can_inspector and not order.is_for_inspector:
+                            keyboard.append([InlineKeyboardButton("🕵️ Заказать инспектору", callback_data=f"inspector_{day_offset}")])
                 elif can_modify_order(day_date):
                     keyboard.append([InlineKeyboardButton("✅ Заказать", callback_data=f"order_{day_offset}")])
+                    if can_inspector:
+                        keyboard.append([InlineKeyboardButton("🕵️ Заказать инспектору", callback_data=f"inspector_{day_offset}")])
                 else:
                     # Окно заказов на этот день закрыто — говорим, куда и до когда заказать
                     menu_text += f"\n\n{order_deadline_message(day_date)}"
@@ -250,6 +279,7 @@ async def show_day_menu(update: Update, context: ContextTypes.DEFAULT_TYPE, day_
 
         # Формируем клавиатуру
         keyboard = []
+        can_inspector = _user_can_order_inspector(user_record)
         if not CONFIG.are_orders_accepted_now():
             # Заказы отключены по времени
             status_msg = CONFIG.get_orders_status_message()
@@ -265,12 +295,18 @@ async def show_day_menu(update: Update, context: ContextTypes.DEFAULT_TYPE, day_
                     message += f"\n\n✅ {'Предзаказ' if day_offset > 0 else 'Заказ'}: {order.quantity} порции"
                 if can_modify:
                     keyboard.append([InlineKeyboardButton("✏️ Изменить количество", callback_data=f"change_{day_offset}")])
-                keyboard.append([InlineKeyboardButton("❌ Отменить заказ", callback_data=f"cancel_{day_offset}")])
+                    keyboard.append([InlineKeyboardButton("❌ Отменить заказ", callback_data=f"cancel_{day_offset}")])
+                    # Кнопка инспектора — и при своём заказе: можно сразу
+                    # переключиться на заказ для инспектора без отмены вручную.
+                    if can_inspector and not order.is_for_inspector:
+                        keyboard.append([InlineKeyboardButton("🕵️ Заказать инспектору", callback_data=f"inspector_{day_offset}")])
+                else:
+                    keyboard.append([InlineKeyboardButton("ℹ️ Заказ оформлен (изменение невозможно)", callback_data="noop")])
             else:  # Если заказа нет
                 if can_modify:
                     keyboard.append([InlineKeyboardButton("✅ Заказать", callback_data=f"order_{day_offset}")])
                     # Кнопка заказа для инспектора (проверка по bitrix_id пользователя)
-                    if user_record and user_record.bitrix_id and user_record.bitrix_id in CONFIG.inspector_allowed_bitrix_ids:
+                    if can_inspector:
                         keyboard.append([InlineKeyboardButton("🕵️ Заказать инспектору", callback_data=f"inspector_{day_offset}")])
                 else:
                     message += f"\n\n{order_deadline_message(target_date)}"

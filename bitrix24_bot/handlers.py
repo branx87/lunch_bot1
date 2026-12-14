@@ -196,7 +196,8 @@ def _build_select_day_kb() -> list:
     return _kb(*rows)
 
 
-def _order_view_kb(has_order: bool, can_modify: bool, user_db_id: int = None) -> list:
+def _order_view_kb(has_order: bool, can_modify: bool, user_db_id: int = None,
+                   is_for_inspector: bool = False) -> list:
     rows = []
     if not has_order:
         if can_modify and CONFIG.are_orders_accepted_now():
@@ -213,15 +214,33 @@ def _order_view_kb(has_order: bool, can_modify: bool, user_db_id: int = None) ->
             # Отмена доступна, пока не истёк срок заказа.
             # Глобальный флаг «приём отключён» на отмену не влияет.
             rows.append([_btn("❌ Отменить заказ", "отменить заказ", "#7a2a2a")])
+            # Кнопка инспектора видна и при своём заказе — можно сразу
+            # переключиться, не отменяя заказ вручную.
+            if (user_db_id and _can_order_for_inspector(user_db_id)
+                    and not is_for_inspector):
+                rows.append([_btn("🕵️ Заказать инспектору", "заказать инспектору", "#7a5c3e")])
     rows.append([_btn("🏠 Главное меню", "главное меню", "#555")])
     return _kb(*rows)
 
 
-def _week_day_order_kb(day_offset: int, has_order: bool, can_modify: bool, qty: int = 0) -> list:
+def _order_view_kb_from(order, can_modify: bool, user_db_id: int = None) -> list:
+    """Клавиатура дня по объекту заказа (в т.ч. признак «для инспектора»)."""
+    return _order_view_kb(
+        order is not None,
+        can_modify,
+        user_db_id,
+        is_for_inspector=bool(order and getattr(order, "is_for_inspector", False)),
+    )
+
+
+def _week_day_order_kb(day_offset: int, has_order: bool, can_modify: bool, qty: int = 0,
+                       user_db_id: int = None, is_for_inspector: bool = False) -> list:
     rows = []
     if not has_order:
         if can_modify and CONFIG.are_orders_accepted_now():
             rows.append([_btn("✅ Заказать", f"заказать день {day_offset}", "#2a7a2a")])
+            if user_db_id and _can_order_for_inspector(user_db_id):
+                rows.append([_btn("🕵️ Заказать инспектору", f"инспектор день {day_offset}", "#7a5c3e")])
     else:
         if can_modify:
             rows.append([
@@ -229,6 +248,8 @@ def _week_day_order_kb(day_offset: int, has_order: bool, can_modify: bool, qty: 
                 _btn("➖ Убрать",   f"убрать день {day_offset}",   "#7a5c3e"),
             ])
             rows.append([_btn(f"❌ Отменить ({qty} порц.)", f"отменить день {day_offset}", "#7a2a2a")])
+            if user_db_id and _can_order_for_inspector(user_db_id) and not is_for_inspector:
+                rows.append([_btn("🕵️ Заказать инспектору", f"инспектор день {day_offset}", "#7a5c3e")])
     return rows
 
 
@@ -493,13 +514,14 @@ async def handle_message(
     # Employee ordering commands
     _employee_root = {"заказать", "мои заказы", "меню", "быстрый заказ", "меню на сегодня", "меню на неделю",
                        "статистика за месяц", "статистика текущий месяц", "статистика прошлый месяц",
-                       "уведомления", "уведомления отключить", "уведомления включить"}
+                       "уведомления", "уведомления отключить", "уведомления включить",
+                       "заказать инспектору"}
     _employee_ctx  = {"заказать порцию", "добавить порцию", "убрать порцию", "отменить заказ", "заказать инспектору"}
     _employee_steps = {STEP_SELECT_DAY, STEP_ORDER_VIEW, STEP_MY_ORDERS, STEP_STATS, STEP_LOCATION}
 
     _is_employee_action = (
         raw in _employee_root or
-        bool(re.match(r'^(заказать|добавить|убрать|отменить) день \d+$', raw)) or
+        bool(re.match(r'^(заказать|добавить|убрать|отменить|инспектор) день \d+$', raw)) or
         (step in _employee_steps and (
             raw in _employee_ctx or
             bool(re.match(r'^день \d+$', raw)) or
@@ -906,8 +928,16 @@ def _do_create_inspector_order_db(user_db_id: int, day_offset: int, session) -> 
 
     # Проверяем существующий заказ
     existing = get_order_for_date(user_db_id, target_date, session)
+    if existing and getattr(existing, "is_for_inspector", False):
+        return "ℹ️ Заказ для инспектора уже оформлен."
+
+    # Личный заказ заменяем на заказ для инспектора — не заставляем
+    # сначала отменять вручную.
+    replaced = False
     if existing:
-        return f"ℹ️ У вас уже заказано {existing.quantity} порций. Нельзя заказать и для себя, и для инспектора на один день."
+        existing.is_cancelled = True
+        existing.order_time = now.strftime("%H:%M:%S")
+        replaced = True
 
     quantity = 1
     order = Order(
@@ -923,6 +953,9 @@ def _do_create_inspector_order_db(user_db_id: int, day_offset: int, session) -> 
         created_at=now.replace(tzinfo=None),
     )
     session.add(order)
+    if replaced:
+        return (f"✅ 🕵️ Заказ для инспектора на {target_date.strftime('%d.%m')} оформлен — 1 порция "
+                "(ваш личный заказ заменён).")
     return f"✅ 🕵️ Заказ для инспектора на {target_date.strftime('%d.%m')} оформлен — 1 порция."
 
 
@@ -949,6 +982,7 @@ def _fetch_week_order_status(user_db_id: int, days: list, session) -> list:
         has_order   = order is not None
         can_modify  = can_modify_order(target_date, True)
         qty = order.quantity if has_order else 0
+        is_for_inspector = bool(order and getattr(order, "is_for_inspector", False))
         if order:
             session.expunge(order)
         results.append({
@@ -959,6 +993,7 @@ def _fetch_week_order_status(user_db_id: int, days: list, session) -> list:
             "can_modify":  can_modify,
             "qty":         qty,
             "is_holiday":  day["is_holiday"],
+            "is_for_inspector": is_for_inspector,
         })
     return results
 
@@ -1273,7 +1308,7 @@ async def _handle_employee_inner(
                 _fetch_order_view, user_db_id, day_offset)
             text = f"{menu_text}\n\n📍 Объект: {location}\n\n{result}"
             text += _order_status_text(order)
-            return [_msg(text, keyboard=_order_view_kb(order is not None, can_modify, user_db_id), replace=True)]
+            return [_msg(text, keyboard=_order_view_kb_from(order, can_modify, user_db_id), replace=True)]
         if pending and pending.get("action") == "order_day":
             day_offset = pending["day_offset"]
             result = await _run_sync(_do_create_order_db, user_db_id, day_offset)
@@ -1283,7 +1318,7 @@ async def _handle_employee_inner(
             has_order = order is not None
             text = f"{menu_text}\n\n📍 Объект: {location}\n\n{result}"
             text += _order_status_text(order if has_order else None)
-            return [_msg(text, keyboard=_order_view_kb(has_order, can_modify, user_db_id), replace=True)]
+            return [_msg(text, keyboard=_order_view_kb_from(order if has_order else None, can_modify, user_db_id), replace=True)]
         return [_msg(f"📍 Объект установлен: {location}", keyboard=main_kb, replace=True)]
 
     # ---- Быстрый заказ ----
@@ -1305,6 +1340,20 @@ async def _handle_employee_inner(
         _state.pop(dialog_id, None)
         return [_msg(result, keyboard=main_kb, replace=True)]
 
+    # ---- Заказать инспектору без выбранного дня (кнопка из напоминания) ----
+    if raw == "заказать инспектору" and step not in (STEP_ORDER_VIEW, STEP_SELECT_DAY):
+        if not _can_order_for_inspector(user_db_id):
+            return [_msg("❌ У вас нет прав для заказа инспектору.", keyboard=main_kb, replace=True)]
+        today = datetime.now(TIME_CONFIG.TIMEZONE).date()
+        if is_new_supplier_date(today):
+            target_date = next_orderable_date(today, CONFIG.holidays)
+        else:
+            target_date = today
+        inspector_offset = (target_date - today).days
+        result = await _run_sync(_do_create_inspector_order_db, user_db_id, inspector_offset)
+        _state.pop(dialog_id, None)
+        return [_msg(result, keyboard=main_kb, replace=True)]
+
     # ---- Меню на сегодня ----
     if raw == "меню на сегодня":
         day_offset = 0
@@ -1318,7 +1367,7 @@ async def _handle_employee_inner(
             # Для праздника объяснение уже есть в самом тексте дня.
             status += f"\n{order_deadline_message(target_date)}"
         return [_msg(f"{menu_text}{status}",
-                     keyboard=_order_view_kb(order is not None, can_modify, user_db_id), replace=True)]
+                     keyboard=_order_view_kb_from(order, can_modify, user_db_id), replace=True)]
 
     # ---- Меню на неделю / Меню (обратная совместимость) ----
     if raw in ("меню на неделю", "меню"):
@@ -1339,14 +1388,16 @@ async def _handle_employee_inner(
             elif not st["can_modify"] and not st["is_holiday"]:
                 # Для праздника объяснение уже есть в самом тексте дня.
                 text += f"\n\n{order_deadline_message(st['target_date'])}"
-            kb_rows = _week_day_order_kb(st["offset"], st["has_order"], st["can_modify"], st["qty"])
+            kb_rows = _week_day_order_kb(st["offset"], st["has_order"], st["can_modify"], st["qty"],
+                                         user_db_id=user_db_id,
+                                         is_for_inspector=st.get("is_for_inspector", False))
             if i == len(day_statuses) - 1:
                 kb_rows = kb_rows + [[_btn("🏠 Главное меню", "главное меню", "#555")]]
             messages.append(_msg(text, keyboard=kb_rows if kb_rows else None))
         return messages
 
-    # ---- Прямые действия из недельного меню: "заказать/добавить/убрать/отменить день N" ----
-    _direct_match = re.match(r'^(заказать|добавить|убрать|отменить) день (\d+)$', raw)
+    # ---- Прямые действия из недельного меню: "заказать/добавить/убрать/отменить день N", "инспектор день N" ----
+    _direct_match = re.match(r'^(заказать|добавить|убрать|отменить|инспектор) день (\d+)$', raw)
     if _direct_match:
         action     = _direct_match.group(1)
         day_offset = int(_direct_match.group(2))
@@ -1378,7 +1429,7 @@ async def _handle_employee_inner(
                     _fetch_order_view, user_db_id, day_offset)
                 text = f"{menu_text}\n\n{result}"
                 text += _order_status_text(order)
-                return [_msg(text, keyboard=_order_view_kb(order is not None, can_modify, user_db_id), replace=True)]
+                return [_msg(text, keyboard=_order_view_kb_from(order, can_modify, user_db_id), replace=True)]
 
             if raw == "заказать инспектору":
                 result = await _run_sync(_do_create_inspector_order_db, user_db_id, day_offset)
@@ -1386,7 +1437,7 @@ async def _handle_employee_inner(
                     _fetch_order_view, user_db_id, day_offset)
                 text = f"{menu_text}\n\n{result}"
                 text += _order_status_text(order)
-                return [_msg(text, keyboard=_order_view_kb(order is not None, can_modify, user_db_id), replace=True)]
+                return [_msg(text, keyboard=_order_view_kb_from(order, can_modify, user_db_id), replace=True)]
 
             if raw == "добавить порцию":
                 result = await _run_sync(_do_modify_qty_db, user_db_id, day_offset, +1)
@@ -1395,7 +1446,7 @@ async def _handle_employee_inner(
                 has_order = order is not None and not order.is_cancelled
                 text = f"{menu_text}\n\n{result}"
                 text += _order_status_text(order if has_order else None)
-                return [_msg(text, keyboard=_order_view_kb(has_order, can_modify, user_db_id), replace=True)]
+                return [_msg(text, keyboard=_order_view_kb_from(order if has_order else None, can_modify, user_db_id), replace=True)]
 
             if raw == "убрать порцию":
                 result = await _run_sync(_do_modify_qty_db, user_db_id, day_offset, -1)
@@ -1404,7 +1455,7 @@ async def _handle_employee_inner(
                 has_order = order is not None and not order.is_cancelled
                 text = f"{menu_text}\n\n{result}"
                 text += _order_status_text(order if has_order else None)
-                return [_msg(text, keyboard=_order_view_kb(has_order, can_modify, user_db_id), replace=True)]
+                return [_msg(text, keyboard=_order_view_kb_from(order if has_order else None, can_modify, user_db_id), replace=True)]
 
             if raw == "отменить заказ":
                 menu, day_name, target_date = get_menu_for_day(day_offset, CONFIG)
@@ -1423,7 +1474,7 @@ async def _handle_employee_inner(
             # Для праздника объяснение уже есть в самом тексте дня.
             status += f"\n{order_deadline_message(target_date)}"
         return [_msg(f"{menu_text}{status}",
-                     keyboard=_order_view_kb(order is not None, can_modify, user_db_id), replace=True)]
+                     keyboard=_order_view_kb_from(order, can_modify, user_db_id), replace=True)]
 
     # ---- Мои заказы ----
     if raw == "мои заказы":
@@ -1511,6 +1562,8 @@ async def _handle_direct_day_action(
         if prompt:
             return prompt
         result = await _run_sync(_do_create_order_db, user_db_id, day_offset)
+    elif action == "инспектор":
+        result = await _run_sync(_do_create_inspector_order_db, user_db_id, day_offset)
     elif action == "добавить":
         result = await _run_sync(_do_modify_qty_db, user_db_id, day_offset, +1)
     elif action == "убрать":
@@ -1525,4 +1578,4 @@ async def _handle_direct_day_action(
     has_order = order is not None
     text = f"{menu_text}\n\n{result}"
     text += _order_status_text(order if has_order else None)
-    return [_msg(text, keyboard=_order_view_kb(has_order, can_modify, user_db_id), replace=True)]
+    return [_msg(text, keyboard=_order_view_kb_from(order if has_order else None, can_modify, user_db_id), replace=True)]
