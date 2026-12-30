@@ -2,7 +2,7 @@
 Menu-related business logic: retrieval and formatting.
 Messenger-agnostic — used by both Telegram and Max bots.
 """
-from datetime import datetime, timedelta
+from datetime import datetime
 from time_config import TIME_CONFIG
 
 DAYS_RU = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"]
@@ -12,9 +12,14 @@ def get_menu_for_day(day_offset, config):
     """
     Get menu for a day at offset from today.
     Returns (menu_dict_or_None, day_name, target_date).
+
+    Смещение считается в РАБОЧИХ днях: 0 — сегодня (или ближайший рабочий
+    день, если сегодня выходной), 1 — следующий рабочий и т.д.
     """
+    from services.time_service import date_by_workday_offset
+
     now = datetime.now(TIME_CONFIG.TIMEZONE)
-    target_date = (now + timedelta(days=day_offset)).date()
+    target_date = date_by_workday_offset(day_offset, now, config.holidays)
     day_name = DAYS_RU[target_date.weekday()]
 
     # Holiday check
@@ -43,24 +48,31 @@ def format_menu_text(menu, day_name, target_date):
 
 def get_week_menus(config):
     """
-    Get menu data for 8 days starting from today.
+    Get menu data for 8 WORKING days starting from today.
     Returns list of dicts:
         {day_offset, target_date, day_name, menu, is_holiday, is_weekend, holiday_name}
 
-    8 дней (а не 7): при запросе в пятницу в меню попадает и следующая
-    пятница — иначе «неделя» обрывалась в четверг.
+    8 рабочих дней (а не календарных): во время праздников неделя не
+    обрывается и не показывает выходные — сразу видны ближайшие рабочие
+    дни (например, 11 и 12 января вместо 4 и 5).
     """
+    from services.time_service import working_dates
+
     now = datetime.now(TIME_CONFIG.TIMEZONE)
-    return [_day_info(offset, (now + timedelta(days=offset)).date(), config)
-            for offset in range(8)]
+    dates = working_dates(now.date(), 8, config.holidays)
+    return [_day_info(offset, day_date, config)
+            for offset, day_date in enumerate(dates)]
 
 
 def get_day_info(day_offset, config):
     """
     Данные одного дня — тот же формат, что элемент get_week_menus.
     """
+    from services.time_service import date_by_workday_offset
+
     now = datetime.now(TIME_CONFIG.TIMEZONE)
-    return _day_info(day_offset, (now + timedelta(days=day_offset)).date(), config)
+    target_date = date_by_workday_offset(day_offset, now, config.holidays)
+    return _day_info(day_offset, target_date, config)
 
 
 def _day_info(day_offset, target_date, config) -> dict:

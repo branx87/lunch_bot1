@@ -14,9 +14,10 @@ from handlers.common import show_main_menu
 from handlers.common_handlers import view_orders
 from utils import (can_modify_order, check_registration, format_menu, handle_unregistered,
                    order_deadline_message, is_new_supplier_date,
-                   next_orderable_date)
+                   next_orderable_date, format_menu_text)
 from services.menu_service import DAYS_RU
 from services.order_service import SOURCE_TELEGRAM
+from services.time_service import date_by_workday_offset, next_working_day, working_dates
 from view_utils import refresh_orders_view
 from bitrix.ops import cancel_in_bitrix, cleanup_cancelled
 
@@ -147,8 +148,10 @@ async def show_week_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return await show_main_menu(update, user.id)
 
         can_inspector = _user_can_order_inspector(user_record)
-        for day_offset in range(8):
-            day_date = today + timedelta(days=day_offset)
+        # Неделя — это 8 РАБОЧИХ дней: выходные и праздники в список не
+        # попадают, поэтому во время каникул сразу видны ближайшие рабочие
+        # дни (например, 11 и 12 января вместо 4 и 5).
+        for day_offset, day_date in enumerate(working_dates(today, 8, CONFIG.holidays)):
             day_name = DAYS_RU[day_date.weekday()]
             date_str = day_date.strftime("%d.%m")
             date_iso = day_date.isoformat()
@@ -241,7 +244,7 @@ async def show_day_menu(update: Update, context: ContextTypes.DEFAULT_TYPE, day_
         user = update.effective_user
         now = datetime.now(TIME_CONFIG.TIMEZONE)  # ← ИСПРАВИТЬ
         from services.menu_service import DAYS_RU as DAYS_RU
-        target_date = now.date() + timedelta(days=day_offset)
+        target_date = date_by_workday_offset(day_offset, now, CONFIG.holidays)
         day_name = DAYS_RU[target_date.weekday()]
         date_iso = target_date.isoformat()
 
@@ -261,7 +264,9 @@ async def show_day_menu(update: Update, context: ContextTypes.DEFAULT_TYPE, day_
             return
 
         # Формируем сообщение
-        message = format_menu(menu, day_name, is_tomorrow=day_offset == 1)
+        # Дату берём из target_date, а не высчитываем по названию дня:
+        # иначе в каникулы «Понедельник» превратился бы в 4 января вместо 11-го.
+        message = format_menu_text(menu, day_name, target_date)
 
         # Получаем пользователя через SQLAlchemy
         user_record = db.session.query(User).filter(User.telegram_id == user.id).first()
@@ -354,7 +359,7 @@ async def order_action(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     target_date = datetime.strptime(date_part, "%Y-%m-%d").date()
                 elif date_part.isdigit():
                     day_offset = int(date_part)
-                    target_date = (now + timedelta(days=day_offset)).date()
+                    target_date = date_by_workday_offset(day_offset, now, CONFIG.holidays)
                 else:
                     raise ValueError(f"Неверный формат даты: {date_part}")
 
@@ -406,7 +411,7 @@ async def order_action(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     day_name = DAYS_RU[target_date.weekday()]
                     menu = CONFIG.menu.get(day_name)
                     await query.edit_message_text(
-                        text=f"~~{format_menu(menu, day_name)}~~\n❌ Заказ отменён",
+                        text=f"~~{format_menu_text(menu, day_name, target_date)}~~\n❌ Заказ отменён",
                         reply_markup=InlineKeyboardMarkup([
                             [InlineKeyboardButton("✅ Заказать", callback_data=f"order_{target_date.isoformat()}")]
                         ]),
@@ -600,16 +605,17 @@ async def handle_order_confirmation(update: Update, context: ContextTypes.DEFAUL
         
         if text == "Да":
             now = datetime.now(TIME_CONFIG.TIMEZONE)  # ← ИСПРАВИТЬ
-            target_date = now + timedelta(days=1)
-            if now.weekday() == 4:  # Пятница -> понедельник
-                target_date += timedelta(days=2)
+            # Заказ подтверждается на ближайший рабочий день (с учётом
+            # выходных и праздников — раньше пятница давала понедельник,
+            # а в каникулы неделя «пропадала»).
+            target_date = next_working_day(now.date(), CONFIG.holidays)
             
             # Получаем пользователя через SQLAlchemy
             user_record = db.session.query(User).filter(User.telegram_id == user.id).first()
             if user_record:
                 new_order = Order(
                     user_id=user_record.id,
-                    target_date=target_date.date(),
+                    target_date=target_date,
                     order_time=now.strftime("%H:%M:%S"),
                     quantity=1,
                     is_preliminary=True,

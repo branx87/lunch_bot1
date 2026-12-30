@@ -141,6 +141,77 @@ def next_working_day_offset(from_date=None, holidays=None) -> int:
     return (next_working_day(base, holidays) - base).days
 
 
+def working_dates(base=None, count=8, holidays=None) -> list:
+    """Следующие рабочие дни начиная с base.
+
+    base включается в список, если он рабочий (иначе начинаем со следующего
+    рабочего дня). Нерабочие дни — выходные и праздники из holidays.
+
+    Нужно для показа недели в боте: во время каникул неделя не «обрывается»,
+    а показывает ближайшие рабочие дни (например, 11 и 12 января вместо
+    4 и 5).
+    """
+    if base is None:
+        base = datetime.now(TIME_CONFIG.TIMEZONE).date()
+    base = _as_date(base)
+    holidays = _resolve_holidays(holidays)
+
+    result = []
+    candidate = base
+    for _ in range(count * 3 + 30):
+        if is_working_day(candidate, holidays):
+            result.append(candidate)
+            if len(result) >= count:
+                break
+        candidate += timedelta(days=1)
+    return result
+
+
+def date_by_workday_offset(offset, base=None, holidays=None) -> date:
+    """Дата по смещению в РАБОЧИХ днях.
+
+    offset 0 — сегодня (если сегодня рабочий день), иначе ближайший рабочий.
+    offset 1 — следующий рабочий день и т.д.
+
+    Вызывается вместо «сегодня + N дней», чтобы праздники и выходные
+    не попадали в списки дат, а счётчик дней совпадал у всех мессенджеров.
+    """
+    if base is None:
+        base = datetime.now(TIME_CONFIG.TIMEZONE).date()
+    base = _as_date(base)
+    offset = max(int(offset), 0)
+
+    dates = working_dates(base, offset + 1, holidays)
+    if not dates:
+        return base
+    return dates[min(offset, len(dates) - 1)]
+
+
+def workday_offset_for_date(target_date, base=None, holidays=None) -> int:
+    """Обратная задача: смещение в рабочих днях для даты.
+
+    -1, если дата нерабочая или в прошлом.
+    """
+    d = _as_date(target_date)
+    if d is None:
+        return -1
+    if base is None:
+        base = datetime.now(TIME_CONFIG.TIMEZONE).date()
+    base = _as_date(base)
+    if d < base:
+        return -1
+
+    index = 0
+    candidate = base
+    while candidate <= d:
+        if is_working_day(candidate, holidays):
+            if candidate == d:
+                return index
+            index += 1
+        candidate += timedelta(days=1)
+    return -1
+
+
 def _parse_placement(placement):
     """(дата, момент времени) из createdTime, datetime или date."""
     if placement is None:

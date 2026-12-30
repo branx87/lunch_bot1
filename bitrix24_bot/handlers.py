@@ -28,7 +28,7 @@ from services.time_service import (can_modify_order, order_deadline_message,
                                    is_new_supplier_date, next_orderable_date,
                                    report_target_date, report_date_options,
                                    admin_can_order_date, admin_order_dates,
-                                   admin_today_note)
+                                   admin_today_note, workday_offset_for_date)
 from services.report_service import (
     generate_provider_report_text,
     generate_accounting_report_file,
@@ -1330,7 +1330,7 @@ async def _handle_employee_inner(
             target_date = next_orderable_date(today, CONFIG.holidays)
         else:
             target_date = today
-        quick_offset = (target_date - today).days
+        quick_offset = workday_offset_for_date(target_date, today, CONFIG.holidays)
         prompt = await _check_location_or_prompt(
             dialog_id, from_user_id, user_db_id,
             {"action": "quick_order", "day_offset": quick_offset})
@@ -1349,7 +1349,7 @@ async def _handle_employee_inner(
             target_date = next_orderable_date(today, CONFIG.holidays)
         else:
             target_date = today
-        inspector_offset = (target_date - today).days
+        inspector_offset = workday_offset_for_date(target_date, today, CONFIG.holidays)
         result = await _run_sync(_do_create_inspector_order_db, user_db_id, inspector_offset)
         _state.pop(dialog_id, None)
         return [_msg(result, keyboard=main_kb, replace=True)]
@@ -1372,9 +1372,9 @@ async def _handle_employee_inner(
     # ---- Меню на неделю / Меню (обратная совместимость) ----
     if raw in ("меню на неделю", "меню"):
         week = get_week_menus(CONFIG)
-        # Праздники показываем явно (как в Telegram, ВК и Max): раньше день
-        # просто выпадал из меню, и в Б24 было непонятно, почему на него
-        # нельзя заказать — ни меню, ни упоминания о празднике.
+        # Неделя собрана из РАБОЧИХ дней: выходные и праздники в неё не
+        # попадают, поэтому во время каникул сразу видны 11 и 12 января,
+        # а не пустое меню.
         days = [d for d in week if not d["is_weekend"]]
         if not days:
             return [_msg("Меню на текущую неделю отсутствует.", keyboard=main_kb, replace=True)]

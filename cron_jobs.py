@@ -9,7 +9,7 @@ from models import User, Order
 from sqlalchemy import text
 from bitrix.sync import BitrixSync
 from time_config import TIME_CONFIG
-from services.time_service import next_working_day, is_new_supplier_date
+from services.time_service import next_working_day, is_new_supplier_date, workday_offset_for_date
 from services.menu_service import DAYS_RU
 from backup_manager import backup_manager
 
@@ -275,8 +275,9 @@ class CronManager:
                     telegram_id, max_id, vk_id, bitrix_id, has_any_order = (
                         user[0], user[1], user[2], user[3], user[4]
                     )
-                    # Смещение до целевого дня напоминания (завтра / понедельник)
-                    day_offset = (target - now.date()).days
+                    # Смещение до целевого дня напоминания в РАБОЧИХ днях
+                    # (иначе кнопка «Заказать» вела бы на выходной/праздник)
+                    day_offset = workday_offset_for_date(target, now.date(), CONFIG.holidays)
                     can_inspector = bool(
                         bitrix_id and bitrix_id in CONFIG.inspector_allowed_bitrix_ids
                     )

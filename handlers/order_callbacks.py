@@ -14,6 +14,7 @@ from handlers.common import show_main_menu
 from middleware import check_user_access
 from utils import can_modify_order, order_deadline_message, is_new_supplier_date
 from services.menu_service import DAYS_RU
+from services.time_service import date_by_workday_offset, workday_offset_for_date
 from view_utils import refresh_day_view
 from notifications import show_access_denied
 from time_config import TIME_CONFIG
@@ -66,7 +67,7 @@ async def handle_inspector_order_callback(query, now, user, context):
         day_offset_str = query.data.split("_", 1)[1]
 
     day_offset = int(day_offset_str)
-    target_date = (now + timedelta(days=day_offset)).date()
+    target_date = date_by_workday_offset(day_offset, now, CONFIG.holidays)
 
     # Проверки даты
     if target_date.weekday() in TIME_CONFIG.WEEKEND_DAYS:
@@ -170,7 +171,7 @@ async def handle_order_callback(query, now, user, context):
 
     # Остальная логика обработки заказа...
     day_offset = int(day_offset_str)
-    target_date = (now + timedelta(days=day_offset)).date()
+    target_date = date_by_workday_offset(day_offset, now, CONFIG.holidays)
     
     # Добавляем проверку доступа в начале функции
     if not await check_user_access(user.id, context.application):
@@ -183,7 +184,7 @@ async def handle_order_callback(query, now, user, context):
         # Парсим параметры из callback
         _, day_offset_str = query.data.split("_", 1)
         day_offset = int(day_offset_str)
-        target_date = (now + timedelta(days=day_offset)).date()
+        target_date = date_by_workday_offset(day_offset, now, CONFIG.holidays)
         
         logger.info(f"USER {user_id}: оформляет заказ на {target_date}")
         
@@ -289,7 +290,7 @@ async def handle_change_callback(query, now, user, context):
             await query.answer("⚠️ Ошибка в запросе", show_alert=True)
             return
 
-        target_date = (now + timedelta(days=day_offset)).date()
+        target_date = date_by_workday_offset(day_offset, now, CONFIG.holidays)
         
         # Проверка возможности изменения
         if not can_modify_order(target_date):
@@ -427,10 +428,10 @@ async def handle_cancel_callback(query, now, user, context):
             # Парсим дату
             if '-' in date_part:  # Формат YYYY-MM-DD
                 target_date = datetime.strptime(date_part, "%Y-%m-%d").date()
-                day_offset = (target_date - now.date()).days
+                day_offset = workday_offset_for_date(target_date, now, CONFIG.holidays)
             elif date_part.isdigit():  # Числовое смещение (cancel_3)
                 day_offset = int(date_part)
-                target_date = (now + timedelta(days=day_offset)).date()
+                target_date = date_by_workday_offset(day_offset, now, CONFIG.holidays)
             else:
                 raise ValueError("Неизвестный формат даты")
                 
@@ -598,7 +599,7 @@ async def modify_portion_count(query, now, user, context, delta):
     
     try:
         day_offset = context.user_data['current_day_offset']
-        target_date = (now + timedelta(days=day_offset)).date()
+        target_date = date_by_workday_offset(day_offset, now, CONFIG.holidays)
         user_db_id = context.user_data['user_db_id']
         
         # Проверка возможности изменения

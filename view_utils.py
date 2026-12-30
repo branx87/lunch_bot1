@@ -9,6 +9,7 @@ from models import User, Order
 from handlers.common import show_main_menu
 from utils import can_modify_order
 from services.menu_service import DAYS_RU
+from services.time_service import date_by_workday_offset
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +36,7 @@ async def refresh_day_view(query, day_offset, user_db_id, now, is_order=False):
         is_order: Флаг, указывающий на действие заказа.
     """
     try:
-        target_date = (now + timedelta(days=day_offset)).date()
+        target_date = date_by_workday_offset(day_offset, now, CONFIG.holidays)
         day_name = DAYS_RU[target_date.weekday()]
         date_str = target_date.strftime("%d.%m")
         menu = CONFIG.menu.get(day_name)

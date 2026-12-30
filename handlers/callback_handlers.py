@@ -11,6 +11,7 @@ from handlers.common import show_main_menu
 from handlers.common_handlers import view_orders
 from handlers.order_callbacks import handle_cancel_callback, handle_change_callback, handle_confirm_callback, handle_order_callback, modify_portion_count
 from utils import can_modify_order, order_deadline_message
+from services.time_service import date_by_workday_offset, workday_offset_for_date
 from view_utils import refresh_day_view
 from bitrix.ops import cancel_in_bitrix
 
@@ -28,7 +29,7 @@ async def handle_quantity_change(query, now, user, context):
     try:
         action, day_offset_str = query.data.split("_", 1)
         day_offset = int(day_offset_str)
-        target_date = (now + timedelta(days=day_offset)).date()
+        target_date = date_by_workday_offset(day_offset, now, CONFIG.holidays)
         max_portions = 3
 
         if not can_modify_order(target_date):
@@ -116,7 +117,7 @@ async def cancel_order(query, user_db_id, target_date, now):
             await cancel_in_bitrix(bitrix_id_to_cancel, order.id)
     
     # После отмены просто обновляем представление дня
-    day_offset = (target_date - now.date()).days
+    day_offset = workday_offset_for_date(target_date, now, CONFIG.holidays)
     await refresh_day_view(query, day_offset, user_db_id, now)
     await query.answer("ℹ️ Заказ отменён")
 
@@ -136,7 +137,7 @@ async def handle_cancel_order(update: Update, context: ContextTypes.DEFAULT_TYPE
         _, day_offset_str = query.data.split("_", 1)
         day_offset = int(day_offset_str)
         now = datetime.now(CONFIG.timezone)
-        target_date = (now + timedelta(days=day_offset)).date()
+        target_date = date_by_workday_offset(day_offset, now, CONFIG.holidays)
         
         if not can_modify_order(target_date):
             await query.answer(order_deadline_message(target_date, action='cancel'), show_alert=True)

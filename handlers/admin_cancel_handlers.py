@@ -39,6 +39,7 @@ from database import db
 from handlers.admin_order_handlers import _employee_by_id
 from models import Order, User
 from services.menu_service import DAYS_RU
+from services.time_service import working_dates
 from services.order_service import (
     cancel_order,
     find_employees,
@@ -305,11 +306,14 @@ async def admin_cancel_finish(update: Update, context: ContextTypes.DEFAULT_TYPE
 # ------------------------------------------------------------------
 
 def _view_dates():
-    """Даты для просмотра: сегодня и следующие 6 дней."""
+    """Даты для просмотра: сегодня и следующие 6 РАБОЧИХ дней.
+
+    Выходные и праздники пропускаются — иначе во время каникул админ
+    не видел бы заказов на 11 января.
+    """
     today = datetime.now(TIME_CONFIG.TIMEZONE).date()
     result = []
-    for i in range(7):
-        d = today + timedelta(days=i)
+    for i, d in enumerate(working_dates(today, 7, CONFIG.holidays)):
         if i == 0:
             label = "Сегодня"
         elif i == 1:

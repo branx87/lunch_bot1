@@ -10,7 +10,8 @@ from config import CONFIG
 from time_config import TIME_CONFIG
 from services.order_service import create_order, SOURCE_VK, cancel_order, modify_quantity, get_order_for_date
 from services.time_service import (can_modify_order, order_deadline_message,
-                                   is_new_supplier_date, next_orderable_date)
+                                   is_new_supplier_date, next_orderable_date,
+                                   date_by_workday_offset, workday_offset_for_date)
 from services.menu_service import get_menu_for_day, format_menu_text, DAYS_RU
 from services.user_service import get_user_db_id, MESSENGER_VK
 from vk_bot.keyboards import order_buttons, quantity_buttons
@@ -23,7 +24,7 @@ orders_labeler = BotLabeler()
 def _build_day_view(day_offset, user_db_id, session):
     """Build menu text and keyboard for a day. Returns (text, keyboard) or (None, None)."""
     now = datetime.now(TIME_CONFIG.TIMEZONE)
-    target_date = (now + timedelta(days=day_offset)).date()
+    target_date = date_by_workday_offset(day_offset, now, CONFIG.holidays)
     menu, day_name, _ = get_menu_for_day(day_offset, CONFIG)
 
     if not menu:
@@ -123,7 +124,7 @@ async def on_order_callback(event: MessageEvent):
     day_offset = payload.get("d", 0)
     user_id = event.object.peer_id
     now = datetime.now(TIME_CONFIG.TIMEZONE)
-    target_date = (now + timedelta(days=day_offset)).date()
+    target_date = date_by_workday_offset(day_offset, now, CONFIG.holidays)
 
     # --- NOOP ---
     if cmd == "noop":
@@ -265,7 +266,7 @@ async def on_order_callback(event: MessageEvent):
         try:
             from datetime import datetime as dt
             target_date = dt.strptime(date_str, "%Y-%m-%d").date()
-            day_offset = (target_date - now.date()).days
+            day_offset = workday_offset_for_date(target_date, now, CONFIG.holidays)
         except ValueError:
             await event.show_snackbar("Ошибка формата даты")
             return

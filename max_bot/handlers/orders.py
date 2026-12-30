@@ -12,7 +12,8 @@ from services.order_service import (
     create_order, cancel_order, modify_quantity, get_order_for_date, SOURCE_MAX
 )
 from services.time_service import (can_modify_order, order_deadline_message,
-                                   is_new_supplier_date, next_orderable_date)
+                                   is_new_supplier_date, next_orderable_date,
+                                   date_by_workday_offset, workday_offset_for_date)
 from services.menu_service import get_menu_for_day, format_menu_text, DAYS_RU
 from services.user_service import get_user_db_id, MESSENGER_MAX
 from max_bot.keyboards import order_buttons, quantity_buttons, main_menu_keyboard
@@ -31,7 +32,7 @@ def _parse_day_offset(payload):
 async def _refresh_day_view(event, day_offset, user_db_id, session):
     """Re-send menu view with updated order status."""
     now = datetime.now(TIME_CONFIG.TIMEZONE)
-    target_date = (now + timedelta(days=day_offset)).date()
+    target_date = date_by_workday_offset(day_offset, now, CONFIG.holidays)
     menu, day_name, _ = get_menu_for_day(day_offset, CONFIG)
 
     if not menu:
@@ -104,7 +105,7 @@ async def on_order(event: MessageCallback):
     user_id = event.user.user_id
     day_offset = _parse_day_offset(event.callback.payload)
     now = datetime.now(TIME_CONFIG.TIMEZONE)
-    target_date = (now + timedelta(days=day_offset)).date()
+    target_date = date_by_workday_offset(day_offset, now, CONFIG.holidays)
 
     if not CONFIG.are_orders_accepted_now():
         await event.answer(notification=CONFIG.get_orders_status_message())
@@ -139,7 +140,7 @@ async def on_change(event: MessageCallback):
     user_id = event.user.user_id
     day_offset = _parse_day_offset(event.callback.payload)
     now = datetime.now(TIME_CONFIG.TIMEZONE)
-    target_date = (now + timedelta(days=day_offset)).date()
+    target_date = date_by_workday_offset(day_offset, now, CONFIG.holidays)
 
     if not can_modify_order(target_date, CONFIG.are_orders_accepted_now()):
         await event.answer(
@@ -186,7 +187,7 @@ async def _modify(event: MessageCallback, delta: int):
     user_id = event.user.user_id
     day_offset = _parse_day_offset(event.callback.payload)
     now = datetime.now(TIME_CONFIG.TIMEZONE)
-    target_date = (now + timedelta(days=day_offset)).date()
+    target_date = date_by_workday_offset(day_offset, now, CONFIG.holidays)
 
     if not can_modify_order(target_date, CONFIG.are_orders_accepted_now()):
         await event.answer(
@@ -242,10 +243,10 @@ async def on_cancel(event: MessageCallback):
         from datetime import datetime as dt
         date_str = "_".join(parts[2:])
         target_date = dt.strptime(date_str, "%Y-%m-%d").date()
-        day_offset = (target_date - now.date()).days
+        day_offset = workday_offset_for_date(target_date, now, CONFIG.holidays)
     else:
         day_offset = int(parts[1])
-        target_date = (now + timedelta(days=day_offset)).date()
+        target_date = date_by_workday_offset(day_offset, now, CONFIG.holidays)
 
     # Отмена доступна всегда, даже при выключенном приёме заказов:
     # заблокировав приём, нельзя оставить человека без возможности отменить свой заказ.
